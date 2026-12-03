@@ -899,6 +899,15 @@ textarea:focus, input:focus {
 #gen-btn:hover { background: #1D55D4 !important; }
 #gen-btn:active { transform: scale(0.99) !important; }
 
+/* 生成中置灰：Gradio 给按钮加 disabled 属性，这两条覆盖上面的蓝底/hover，
+   让用户一眼看出不可重复点击；交互禁用由事件链 gr.update(interactive=False) 负责。 */
+#gen-btn[disabled], #gen-btn[disabled]:hover {
+    background: #B8C4D3 !important;
+    color: #F5F7FA !important;
+    cursor: not-allowed !important;
+    transform: none !important;
+}
+
 /* 状态文字 */
 #status-msg { min-height: 22px !important; }
 
@@ -1172,6 +1181,31 @@ input[type='range']::-webkit-slider-thumb {
 """
 
 
+# ── 音频单例播放 ──────────────────────────────────────────────
+# Gradio 5.4 的 AudioPlayer 在生成器流式更新时，会对同一个 waveform 重复
+# load()/play()（create_waveform 一次、异步 load_audio 又一次），在页面上留下
+# 多个各自的 <audio>。表现就是：点暂停只停掉其中一个，旧的还在响；再点播放
+# 两个一起响。这里强制「同一时刻只有一个 audio 在播」：劫持 play()，任何
+# audio 开始播放前先 pause 掉上一个。WaveSurfer 创建的 <audio> 未必挂到 DOM，
+# 所以用闭包记住上一个元素，而不是 querySelectorAll 查 DOM。用 head 注入而不
+# 改 site-packages，保证随本仓库一起提交、重装 Gradio 后依然生效。
+AUDIO_SINGLETON_JS = """
+<script>
+(function () {
+  var lastPlaying = null;
+  var origPlay = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    if (lastPlaying && lastPlaying !== this) {
+      try { lastPlaying.pause(); } catch (e) {}
+    }
+    lastPlaying = this;
+    return origPlay.apply(this, arguments);
+  };
+})();
+</script>
+"""
+
+
 # ── 语气预设 ──────────────────────────────────────────────────
 
 INSTRUCT_PRESETS = {
@@ -1194,7 +1228,7 @@ def build_ui():
     names = get_profile_names()
     default_profile = names[0] if names else None
 
-    with gr.Blocks(css=CSS, title='语音合成') as demo:
+    with gr.Blocks(css=CSS, head=AUDIO_SINGLETON_JS, title='语音合成') as demo:
 
         # 顶部标题栏
         with gr.Row(elem_id='app-header'):
@@ -1482,10 +1516,20 @@ def build_ui():
                      adv_hop_min, adv_hop_max, adv_stream, adv_status],
         )
 
+        # 点「生成语音」立即置灰禁用，避免生成期间重复点击叠加出多个音频；
+        # 生成结束（成功/失败/异常，.then 无论成败都触发）统一恢复按钮。
         gen_btn.click(
+            fn=lambda: gr.update(interactive=False),
+            inputs=[],
+            outputs=[gen_btn],
+        ).then(
             fn=generate,
             inputs=[tts_input, profile_radio, speed, instruct_preset, instruct_text],
             outputs=[audio_out, status_msg, log_box],
+        ).then(
+            fn=lambda: gr.update(interactive=True),
+            inputs=[],
+            outputs=[gen_btn],
         )
 
         def on_page_load():

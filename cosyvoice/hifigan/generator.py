@@ -500,8 +500,15 @@ class HiFTGenerator(nn.Module):
         magnitude = torch.clip(magnitude, max=1e2)
         real = magnitude * torch.cos(phase)
         img = magnitude * torch.sin(phase)
-        inverse_transform = torch.istft(torch.complex(real, img), self.istft_params["n_fft"], self.istft_params["hop_len"],
-                                        self.istft_params["n_fft"], window=self.stft_window.to(magnitude.device))
+        # MPS 后端未实现 istft 依赖的 unfold_backward 算子（PYTORCH_ENABLE_MPS_FALLBACK 对其无效），
+        # 苹果芯片上转到 CPU 计算这一小步，结果再搬回原设备
+        if real.is_mps:
+            win = self.stft_window.cpu()
+            inverse_transform = torch.istft(torch.complex(real.cpu(), img.cpu()), self.istft_params["n_fft"], self.istft_params["hop_len"],
+                                            self.istft_params["n_fft"], window=win).to(real.device)
+        else:
+            inverse_transform = torch.istft(torch.complex(real, img), self.istft_params["n_fft"], self.istft_params["hop_len"],
+                                            self.istft_params["n_fft"], window=self.stft_window.to(magnitude.device))
         return inverse_transform
 
     def decode(self, x: torch.Tensor, s: torch.Tensor = torch.zeros(1, 1, 0)) -> torch.Tensor:
@@ -713,8 +720,13 @@ class CausalHiFTGenerator(HiFTGenerator):
     @torch.inference_mode()
     def inference(self, speech_feat: torch.Tensor, finalize: bool = True) -> torch.Tensor:
         # mel->f0 NOTE f0_predictor precision is crucial for causal inference, move self.f0_predictor to cpu if necessary
-        self.f0_predictor.to(torch.float64)
-        f0 = self.f0_predictor(speech_feat.to(torch.float64), finalize=finalize).to(speech_feat)
+        # MPS doesn't support float64; fall back to CPU for f0 prediction
+        if speech_feat.device.type == 'mps':
+            self.f0_predictor.to('cpu').to(torch.float64)
+            f0 = self.f0_predictor(speech_feat.cpu().to(torch.float64), finalize=finalize).to(speech_feat)
+        else:
+            self.f0_predictor.to(torch.float64)
+            f0 = self.f0_predictor(speech_feat.to(torch.float64), finalize=finalize).to(speech_feat)
         # f0->source
         s = self.f0_upsamp(f0[:, None]).transpose(1, 2)  # bs,n,t
         s, _, _ = self.m_source(s)

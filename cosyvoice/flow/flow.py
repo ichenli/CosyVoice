@@ -273,7 +273,8 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
             mask=mask.unsqueeze(1),
             spks=embedding,
             cond=conds,
-            n_timesteps=10,
+            # 支持运行时通过 flow.n_timesteps 调整 flow matching 步数（默认 10）
+            n_timesteps=getattr(self, 'n_timesteps', 10),
             streaming=streaming
         )
         feat = feat[:, :, mel_len1:]
@@ -406,7 +407,8 @@ class CausalMaskedDiffWithDiT(torch.nn.Module):
             mask=mask.unsqueeze(1),
             spks=embedding,
             cond=conds,
-            n_timesteps=10,
+            # 支持运行时通过 flow.n_timesteps 调整 flow matching 步数（默认 10）
+            n_timesteps=getattr(self, 'n_timesteps', 10),
             streaming=streaming
         )
         feat = feat[:, :, mel_len1:]

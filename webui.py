@@ -13,7 +13,11 @@
 # limitations under the License.
 import os
 import sys
+os.environ['MODELSCOPE_CACHE'] = os.path.expanduser('~/.cache/modelscope')
+os.environ['MODELSCOPE_OFFLINE'] = '1'
 import argparse
+import subprocess
+import tempfile
 import gradio as gr
 import numpy as np
 import torch
@@ -47,12 +51,28 @@ def change_instruction(mode_checkbox_group):
     return instruct_dict[mode_checkbox_group]
 
 
+def convert_to_wav(audio_path):
+    """将 m4a/mp3/aac 等格式自动转换为 wav"""
+    if audio_path is None:
+        return None
+    ext = os.path.splitext(audio_path)[1].lower()
+    if ext in ('.m4a', '.mp3', '.aac', '.ogg', '.flac'):
+        tmp = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
+        tmp.close()
+        subprocess.run(
+            ['ffmpeg', '-y', '-i', audio_path, '-ar', '16000', '-ac', '1', tmp.name],
+            check=True, capture_output=True
+        )
+        return tmp.name
+    return audio_path
+
+
 def generate_audio(tts_text, mode_checkbox_group, sft_dropdown, prompt_text, prompt_wav_upload, prompt_wav_record, instruct_text,
                    seed, stream, speed):
     if prompt_wav_upload is not None:
-        prompt_wav = prompt_wav_upload
+        prompt_wav = convert_to_wav(prompt_wav_upload)
     elif prompt_wav_record is not None:
-        prompt_wav = prompt_wav_record
+        prompt_wav = convert_to_wav(prompt_wav_record)
     else:
         prompt_wav = None
     # if instruct mode, please make sure that model is iic/CosyVoice-300M-Instruct and not cross_lingual mode

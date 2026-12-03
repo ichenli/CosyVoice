@@ -66,13 +66,22 @@ class CosyVoiceFrontEnd:
             try:
                 from wetext import Normalizer as ZhNormalizer
                 from wetext import Normalizer as EnNormalizer
-                self.zh_tn_model = ZhNormalizer(remove_erhua=False)
-                self.en_tn_model = EnNormalizer()
+                self.zh_tn_model = ZhNormalizer(remove_erhua=True)
+                self.en_tn_model = EnNormalizer(lang='en')
                 self.text_frontend = 'wetext'
                 logging.info('use wetext frontend')
             except:
-                self.text_frontend = ''
-                logging.info('no frontend is avaliable')
+                # wetext imports modelscope -> transformers -> scipy, which can fail
+                # on some macOS builds. Fall back to the same FSTs loaded directly.
+                try:
+                    from cosyvoice.utils.tn_local import Normalizer as LocalNormalizer
+                    self.zh_tn_model = LocalNormalizer(remove_erhua=True)
+                    self.en_tn_model = LocalNormalizer(lang='en')
+                    self.text_frontend = 'wetext'
+                    logging.info('use local wetext frontend (kaldifst)')
+                except Exception as e:
+                    self.text_frontend = ''
+                    logging.info('no frontend is avaliable: {}'.format(e))
 
 
     def _extract_text_token(self, text):
@@ -208,6 +217,12 @@ class CosyVoiceFrontEnd:
 
     def frontend_instruct2(self, tts_text, instruct_text, prompt_wav, resample_rate, zero_shot_spk_id):
         model_input = self.frontend_zero_shot(tts_text, instruct_text, prompt_wav, resample_rate, zero_shot_spk_id)
+        if zero_shot_spk_id != '':
+            # 使用缓存音色时，spk2info 中存的 prompt_text 是参考文本而非 instruct_text，
+            # instruct2 模式需要将 prompt_text 替换为语气描述的 token
+            instruct_token, instruct_token_len = self._extract_text_token(instruct_text)
+            model_input['prompt_text'] = instruct_token
+            model_input['prompt_text_len'] = instruct_token_len
         del model_input['llm_prompt_speech_token']
         del model_input['llm_prompt_speech_token_len']
         return model_input

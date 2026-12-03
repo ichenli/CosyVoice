@@ -46,7 +46,19 @@ compile_commands.json
 *.m4a
 *.aac
 *.pt
+*.pth
+*.onnx
+*.safetensors
+*.bin
 pretrained_models/*
 *_pb2_grpc.py
 *_pb2.py
 *.tar
+# 本地 webui 运行产物
+venv/
+.venv/
+.voice_profiles/
+.my_webui_config.json
+__pycache__/
+*.pyc
+.python-version

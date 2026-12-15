@@ -1181,25 +1181,47 @@ input[type='range']::-webkit-slider-thumb {
 """
 
 
-# ── 音频单例播放 ──────────────────────────────────────────────
-# Gradio 5.4 的 AudioPlayer 在生成器流式更新时，会对同一个 waveform 重复
-# load()/play()（create_waveform 一次、异步 load_audio 又一次），在页面上留下
-# 多个各自的 <audio>。表现就是：点暂停只停掉其中一个，旧的还在响；再点播放
-# 两个一起响。这里强制「同一时刻只有一个 audio 在播」：劫持 play()，任何
-# audio 开始播放前先 pause 掉上一个。WaveSurfer 创建的 <audio> 未必挂到 DOM，
-# 所以用闭包记住上一个元素，而不是 querySelectorAll 查 DOM。用 head 注入而不
-# 改 site-packages，保证随本仓库一起提交、重装 Gradio 后依然生效。
+# ── 音频单例播放 + 暂停全停 ───────────────────────────────────
+# Gradio 5.4 的 AudioPlayer 用 WaveSurfer 播放，内部 createElement("audio")，
+# 且生成器流式更新时会对同一 waveform 重复 load()/play()（create_waveform 一次、
+# 异步 load_audio 又一次），页面上会留下多个各自持有 <audio> 的实例。
+# 曾经只劫持 play()（新播放前停掉上一个），但暂停按钮只作用于当前实例绑定的那个
+# audio，遗留的仍在响 —— 表现为「界面显示已暂停、却还有声音」。
+# 这里同时劫持 play/pause：
+#   - play：任一 audio 开播前，停掉其它所有（保持同一时刻只有一个在播）；
+#   - pause：任一 audio 被暂停时，停掉其它所有（暂停=全场静音，不留漏网之音）。
+# WaveSurfer 创建的 <audio> 未必挂到 DOM，所以用闭包记住出现过的元素，而不是
+# querySelectorAll 查 DOM。停别人一律走原生 origPause，避免触发被劫持的 pause
+# 造成无限递归。用 head 注入而不改 site-packages，重装 Gradio 后依然生效。
 AUDIO_SINGLETON_JS = """
 <script>
 (function () {
-  var lastPlaying = null;
+  var audios = [];
   var origPlay = HTMLMediaElement.prototype.play;
-  HTMLMediaElement.prototype.play = function () {
-    if (lastPlaying && lastPlaying !== this) {
-      try { lastPlaying.pause(); } catch (e) {}
+  var origPause = HTMLMediaElement.prototype.pause;
+
+  function remember(a) {
+    if (audios.indexOf(a) === -1) audios.push(a);
+  }
+  // 停掉除 except 外的所有 audio；用原生 pause，避免递归进入被劫持的 pause
+  function stopOthers(except) {
+    for (var i = 0; i < audios.length; i++) {
+      var a = audios[i];
+      if (a !== except && !a.paused) {
+        try { origPause.call(a); } catch (e) {}
+      }
     }
-    lastPlaying = this;
+  }
+
+  HTMLMediaElement.prototype.play = function () {
+    remember(this);
+    stopOthers(this);
     return origPlay.apply(this, arguments);
+  };
+  HTMLMediaElement.prototype.pause = function () {
+    var ret = origPause.apply(this, arguments);
+    stopOthers(this);
+    return ret;
   };
 })();
 </script>

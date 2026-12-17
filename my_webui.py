@@ -158,9 +158,12 @@ def convert_to_wav(audio_path):
     若在这里压成 16kHz，24k 特征只能由 16k 上采样得到，8kHz 以上全是空的，
     克隆结果就会发闷、缺齿音和气声，和原声差距明显。
     也不做任何 EQ / 压缩：参考音频越接近原始录音，音色越贴。
+
+    返回 (wav_path, is_temp)：is_temp=True 时 wav_path 是本函数新建的临时文件，
+    调用方复制到正式位置后必须删除；失败降级时返回原文件且 is_temp=False。
     """
     if audio_path is None:
-        return None
+        return None, False
 
     tmp = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
     tmp.close()
@@ -176,10 +179,16 @@ def convert_to_wav(audio_path):
 
     try:
         subprocess.run(cmd, check=True, capture_output=True)
-        return tmp.name
-    except subprocess.CalledProcessError as e:
-        print(f'FFmpeg 处理音频失败: {e.stderr.decode(errors="ignore")[-500:]}')
-        return audio_path  # 失败时降级返回原文件
+        return tmp.name, True
+    except (subprocess.CalledProcessError, OSError) as e:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
+        detail = (e.stderr.decode(errors='ignore')[-500:]
+                  if isinstance(e, subprocess.CalledProcessError) else str(e))
+        print(f'FFmpeg 处理音频失败: {detail}')
+        return audio_path, False  # 失败时降级返回原文件
 
 
 # ── 断句辅助 ──────────────────────────────────────────────────
@@ -329,9 +338,17 @@ def add_profile(name, audio_file, ref_text):
     if audio_file is None:
         return gr.update(), gr.update(), '请上传参考音频'
 
-    wav_path = convert_to_wav(audio_file)
+    wav_path, wav_is_temp = convert_to_wav(audio_file)
     stored = os.path.join(PROFILES_DIR, f'{name}.wav')
-    shutil.copy(wav_path, stored)
+    try:
+        shutil.copy(wav_path, stored)
+    finally:
+        # 转码临时文件用完即删；失败降级返回的原始上传文件不能动
+        if wav_is_temp:
+            try:
+                os.remove(wav_path)
+            except OSError:
+                pass
 
     profile = {'name': name, 'audio_path': stored, 'ref_text': (ref_text or '').strip()}
     existing = [p for p in config['profiles'] if p['name'] == name]
@@ -585,11 +602,18 @@ def generate(tts_text, profile_name, speed, instruct_preset_val, instruct_text):
 
         audio = torch.cat(all_segments, dim=-1)
 
-        out = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
-        torchaudio.save(out.name, audio, sample_rate)
+        # 成品直接落到桌面，避免留在系统临时目录被系统清理或无声累积。
+        # 文件名带时间戳 + 短随机串，既不覆盖旧文件，也比 tmpXXXX.wav 好找。
+        desktop_dir = os.path.expanduser('~/Desktop')
+        os.makedirs(desktop_dir, exist_ok=True)
+        out_path = os.path.join(
+            desktop_dir,
+            f'CosyVoice_{time.strftime("%Y%m%d_%H%M%S")}_{os.urandom(3).hex()}.wav',
+        )
+        torchaudio.save(out_path, audio, sample_rate)
 
-        logs.append(f'✅ 生成完成 → {os.path.basename(out.name)}')
-        yield out.name, '生成完成', '\n'.join(logs)
+        logs.append(f'✅ 生成完成 → {out_path}')
+        yield out_path, '生成完成', '\n'.join(logs)
 
     except Exception as e:
         import traceback
@@ -1608,7 +1632,7 @@ def _register_api(app):
         输入：{ "text": "...", "profile_name": "...", "speed": 1.0, "instruct_text": "",
                 "model": "CosyVoice 3",                                  # 可选，切换模型
                 "advanced": { "cfg_rate": 0.7, "top_p": 0.8, "n_timesteps": 10 } }   # advanced 可选
-        输出：{ "audio_path": "/tmp/xxx.wav", "status": "生成完成" }
+        输出：{ "audio_path": "/Users/<you>/Desktop/CosyVoice_20261217_095015_ab12cd.wav", "status": "生成完成" }
         """
         try:
             data = await request.json()
